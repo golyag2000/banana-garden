@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banana Garden</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #7ec850; font-family: system-ui, sans-serif; }
+  #wrap { width: 500px; margin: 0 auto; background: #a8e063; min-height: 760px; }
+  header { background: #2e7d32; color: #fff; padding: 8px 10px; text-align: center; }
+  header h1 { margin: 0; font-size: 26px; }
+  header .sub { font-size: 13px; opacity: .9; }
+  #hud { display: flex; justify-content: space-around; background: #fff8e1; padding: 6px 4px; font-size: 15px; font-weight: bold; border-bottom: 2px solid #2e7d32; }
+  #calendar { display: flex; justify-content: center; gap: 4px; background: #e8f5e9; padding: 5px; }
+  #calendar .day { width: 52px; text-align: center; border: 2px solid #a5d6a7; border-radius: 8px; padding: 3px 0; font-size: 12px; background: #fff; }
+  #calendar .day.now { border-color: #ff9800; background: #fff3e0; font-weight: bold; }
+  #calendar .day.done { background: #c8e6c9; }
+  #bonus { text-align: center; font-size: 13px; background: #fffde7; padding: 3px; }
+  canvas { display: block; width: 500px; height: 420px; cursor: pointer; touch-action: manipulation; }
+  #controls { background: #fff8e1; padding: 6px; }
+  #seeds { display: flex; justify-content: space-around; margin-bottom: 6px; }
+  .seed { border: 2px solid #a5d6a7; background: #fff; border-radius: 10px; padding: 5px 6px; font-size: 13px; cursor: pointer; text-align: center; width: 108px; }
+  .seed.sel { border-color: #ff9800; background: #fff3e0; }
+  #tools { display: flex; justify-content: space-around; margin-bottom: 6px; }
+  .tool { border: 2px solid #a5d6a7; background: #fff; border-radius: 10px; padding: 7px 10px; font-size: 15px; cursor: pointer; }
+  .tool.sel { border-color: #ff9800; background: #fff3e0; }
+  #actions { display: flex; justify-content: space-around; }
+  .act { border: 2px solid #2e7d32; background: #66bb6a; color: #fff; border-radius: 10px; padding: 8px 14px; font-size: 15px; cursor: pointer; font-weight: bold; }
+  #msg { text-align: center; font-size: 14px; min-height: 20px; padding: 2px; color: #33691e; font-weight: bold; }
+  #overlay { position: absolute; left: 50%; top: 300px; transform: translate(-50%, -50%); background: rgba(255,255,255,.96); border: 3px solid #2e7d32; border-radius: 16px; padding: 20px 26px; text-align: center; width: 360px; display: none; }
+  #overlay h2 { margin: 0 0 8px; color: #2e7d32; }
+  #overlay p { margin: 6px 0; }
+  #overlay button { font-size: 18px; padding: 10px 22px; background: #66bb6a; color: #fff; border: 2px solid #2e7d32; border-radius: 12px; cursor: pointer; font-weight: bold; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <header><h1>🍌 Banana Garden 🌱</h1><div class="sub">Grow bananas, water your plants, harvest before the season ends!</div></header>
+  <div id="hud"><span id="hudDay">🌸 Day 1 / 7 · Spring</span><span id="hudCoins">🪙 20 coins</span><span id="hudHarvest">🧺 0 harvested</span></div>
+  <div id="calendar"></div>
+  <div id="bonus"></div>
+  <canvas id="game" width="500" height="420" aria-label="Banana Garden: click a bed to plant, water or harvest"></canvas>
+  <div id="controls">
+    <div id="seeds"></div>
+    <div id="tools">
+      <button class="tool sel" data-tool="plant">🌱 Plant</button>
+      <button class="tool" data-tool="water">💧 Water</button>
+      <button class="tool" data-tool="harvest">🧺 Harvest</button>
+      <button class="tool" id="buyBtn">🛒 Buy seed</button>
+    </div>
+    <div id="actions">
+      <button class="act" id="endDayBtn">🌙 End Day (Space)</button>
+      <button class="act" id="muteBtn">🔊 Sound on</button>
+    </div>
+  </div>
+  <div id="msg">Pick a seed, then click an empty bed to plant it!</div>
+  <div id="overlay"></div>
+</div>
+<script>
+'use strict';
+// Banana Garden — a complete gardening game. Beds, watering can, seeds,
+// harvest inventory and a 7-day season calendar, all on screen at once.
+const CROPS = {
+  banana:    { emoji: '🍌', name: 'Banana',       cost: 5,  days: 3, sell: 25 },
+  strawberry:{ emoji: '🍓', name: 'Strawberry',   cost: 2,  days: 1, sell: 10 },
+  carrot:    { emoji: '🥕', name: 'Carrot',       cost: 3,  days: 2, sell: 15 },
+  golden:    { emoji: '🌟', name: 'Golden Banana',cost: 10, days: 4, sell: 60 },
+};
+const ORDER = ['banana', 'strawberry', 'carrot', 'golden'];
+const BONUS = ['banana', 'strawberry', 'carrot', 'golden', 'banana', 'strawberry', 'carrot'];
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const state = {
+  day: 1, coins: 20, harvested: 0, earned: 0,
+  seeds: { banana: 3, strawberry: 4, carrot: 3, golden: 1 },
+  tool: 'plant', seed: 'banana', muted: false, over: false, started: false,
+  beds: [], mouse: { x: -1, y: -1 },
+};
+for (let i = 0; i < 12; i++) state.beds.push({ crop: null, growth: 0, watered: false, pest: false });
+let audio = null;
+function beep(f, d) {
+  if (state.muted) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'sine'; o.frequency.value = f; g.gain.value = 0.08;
+    o.connect(g); g.connect(audio.destination); o.start();
+    g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + d);
+    o.stop(audio.currentTime + d);
+  } catch (e) {}
+}
+function msg(t) { document.getElementById('msg').textContent = t; }
+function bonusCrop() { return BONUS[state.day - 1]; }
+function sellPrice(type) { return CROPS[type].sell * (type === bonusCrop() ? 2 : 1); }
+// ---- layout: 4 columns x 3 rows of beds ----
+function bedRect(i) {
+  const col = i % 4, row = Math.floor(i / 4);
+  return { x: 14 + col * 121, y: 12 + row * 132, w: 110, h: 122 };
+}
+function bedAt(x, y) {
+  for (let i = 0; i < 12; i++) { const r = bedRect(i); if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return i; }
+  return -1;
+}
+// ---- drawing ----
+function draw() {
+  ctx.clearRect(0, 0, 500, 420);
+  // sky + grass
+  const sky = ctx.createLinearGradient(0, 0, 0, 420);
+  sky.addColorStop(0, '#b3e5fc'); sky.addColorStop(0.35, '#c8e6c9'); sky.addColorStop(1, '#8bc34a');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, 500, 420);
+  ctx.font = '44px serif'; ctx.fillText('☀️', 440, 52);
+  ctx.font = '20px serif'; ctx.fillText('🌼 🌸 🌼', 16, 40);
+  for (let i = 0; i < 12; i++) {
+    const r = bedRect(i), b = state.beds[i];
+    ctx.fillStyle = b.watered ? '#5d4037' : '#8d6e63';
+    ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 12); ctx.fill();
+    ctx.fillStyle = b.watered ? '#4e342e' : '#795548';
+    for (let k = 0; k < 3; k++) { ctx.fillRect(r.x + 10, r.y + 24 + k * 32, r.w - 20, 5); }
+    if (b.pest) { ctx.font = '34px serif'; ctx.fillText('🐛', r.x + 38, r.y + 46); }
+    if (b.crop) {
+      const c = CROPS[b.crop];
+      const stage = b.growth >= c.days ? 'ripe' : (b.growth === 0 ? 'seed' : (b.growth === 1 ? 'sprout' : 'growing'));
+      ctx.font = '40px serif';
+      const em = stage === 'ripe' ? c.emoji : (stage === 'seed' ? '🌰' : (stage === 'sprout' ? '🌱' : '🌿'));
+      ctx.fillText(em, r.x + 35, r.y + 78);
+      ctx.font = 'bold 13px sans-serif'; ctx.fillStyle = '#fff';
+      ctx.fillText(stage === 'ripe' ? 'RIPE! ✨' : `Day ${b.growth}/${c.days}`, r.x + 26, r.y + 108);
+      if (b.watered && stage !== 'ripe') { ctx.font = '18px serif'; ctx.fillText('💧', r.x + 82, r.y + 28); }
+    } else {
+      ctx.font = '13px sans-serif'; ctx.fillStyle = '#d7ccc8';
+      ctx.fillText('empty bed', r.x + 22, r.y + 66);
+    }
+  }
+  // watering can in hand: follows the mouse, and the HUD says so
+  if (state.tool === 'water' && state.mouse.x >= 0) {
+    ctx.font = '34px serif'; ctx.fillText('💧', state.mouse.x - 17, state.mouse.y - 8);
+    ctx.font = 'bold 13px sans-serif'; ctx.fillStyle = '#01579b';
+    ctx.fillText('Watering can in hand', 10, 412);
+  }
+  if (state.tool === 'plant' && state.mouse.x >= 0) {
+    ctx.font = '30px serif'; ctx.fillText(CROPS[state.seed].emoji, state.mouse.x - 15, state.mouse.y - 8);
+  }
+  if (state.tool === 'harvest' && state.mouse.x >= 0) {
+    ctx.font = '30px serif'; ctx.fillText('🧺', state.mouse.x - 15, state.mouse.y - 8);
+  }
+}
+function renderHud() {
+  document.getElementById('hudDay').textContent = `🌸 Day ${state.day} / 7 · Spring`;
+  document.getElementById('hudCoins').textContent = `🪙 ${state.coins} coins`;
+  document.getElementById('hudHarvest').textContent = `🧺 ${state.harvested} harvested`;
+  const cal = document.getElementById('calendar'); cal.innerHTML = '';
+  for (let d = 1; d <= 7; d++) {
+    const el = document.createElement('div');
+    el.className = 'day' + (d === state.day ? ' now' : '') + (d < state.day ? ' done' : '');
+    el.textContent = `Day ${d} ${CROPS[BONUS[d - 1]].emoji}`;
+    cal.appendChild(el);
+  }
+  const bc = CROPS[bonusCrop()];
+  document.getElementById('bonus').textContent =
+    `⭐ Today's season bonus: ${bc.name} sells DOUBLE (${bc.sell * 2} coins)!`;
+  const seeds = document.getElementById('seeds'); seeds.innerHTML = '';
+  for (const k of ORDER) {
+    const c = CROPS[k];
+    const b = document.createElement('button');
+    b.className = 'seed' + (state.seed === k ? ' sel' : '');
+    b.innerHTML = `${c.emoji} ${c.name}<br>${state.seeds[k]} seeds · ${c.days}d · ${c.sell}🪙`;
+    b.onclick = () => { state.seed = k; state.tool = 'plant'; syncTools(); renderHud(); msg(`${c.name} selected — click an empty bed to plant it.`); };
+    seeds.appendChild(b);
+  }
+}
+function syncTools() {
+  document.querySelectorAll('.tool[data-tool]').forEach(el => {
+    el.classList.toggle('sel', el.dataset.tool === state.tool);
+  });
+}
+// ---- actions ----
+function doBed(i) {
+  if (state.over || !state.started) return;
+  const b = state.beds[i];
+  if (state.tool === 'plant') {
+    if (b.crop) { msg('That bed is already planted!'); return; }
+    if (state.seeds[state.seed] <= 0) { msg(`No ${CROPS[state.seed].name} seeds left — buy more with 🛒!`); return; }
+    b.crop = state.seed; b.growth = 0; b.watered = false; b.pest = false;
+    state.seeds[state.seed]--; beep(520, 0.12); msg(`Planted a ${CROPS[state.seed].name}! Water it so it grows.`);
+  } else if (state.tool === 'water') {
+    if (!b.crop) { msg('Nothing planted here to water.'); return; }
+    if (b.watered) { msg('Already watered today.'); return; }
+    b.watered = true; beep(700, 0.15); msg('💧 Watered! It will grow when the day ends.');
+  } else if (state.tool === 'harvest') {
+    if (b.pest) { b.pest = false; beep(600, 0.1); msg('Shooed the bug away! 🐛💨'); draw(); return; }
+    if (!b.crop) { msg('Nothing to harvest here.'); return; }
+    const c = CROPS[b.crop];
+    if (b.growth < c.days) { msg(`${c.name} is not ripe yet — ${b.growth}/${c.days} days grown.`); return; }
+    const price = sellPrice(b.crop);
+    state.coins += price; state.earned += price; state.harvested++;
+    msg(`🧺 Harvested a ${c.name} for ${price} coins${b.crop === bonusCrop() ? ' (season bonus ×2!)' : ''}!`);
+    beep(880, 0.2); b.crop = null; b.growth = 0; b.watered = false;
+  }
+  renderHud(); draw();
+}
+function endDay() {
+  if (state.over || !state.started) return;
+  for (const b of state.beds) {
+    if (b.crop) {
+      if (b.pest) { msg('A bug ate a crop overnight! 🐛'); b.crop = null; b.growth = 0; b.pest = false; b.watered = false; continue; }
+      if (b.watered) { b.growth = Math.min(b.growth + 1, CROPS[b.crop].days); }
+      b.watered = false;
+    }
+  }
+  // a pest may arrive overnight
+  const grown = state.beds.map((b, i) => b.crop ? i : -1).filter(i => i >= 0);
+  if (grown.length && Math.random() < 0.45) {
+    const i = grown[Math.floor(Math.random() * grown.length)];
+    state.beds[i].pest = true; msg('🐛 A bug appeared on a crop! Click it with Harvest to shoo it away.');
+  }
+  if (state.day >= 7) { gameOver(); return; }
+  state.day++; beep(440, 0.2); msg(`🌙 Day ${state.day} begins — ${CROPS[bonusCrop()].name} is today's bonus crop!`);
+  renderHud(); draw();
+}
+function gameOver() {
+  state.over = true;
+  const ov = document.getElementById('overlay');
+  ov.style.display = 'block';
+  ov.innerHTML = `<h2>🌻 Season Over! 🌻</h2>
+    <p>You harvested <b>${state.harvested}</b> crops and earned <b>${state.earned} coins</b>.</p>
+    <p>Final coins: <b>🪙 ${state.coins}</b></p>
+    <p>${state.earned >= 150 ? '🏆 Master Gardener! Amazing harvest!' : state.earned >= 80 ? '🌟 Great gardener! Your garden bloomed!' : '🌱 Nice try — plant more and water every day!'}</p>
+    <button onclick="location.reload()">🔄 Play again</button>`;
+  beep(660, 0.3); setTimeout(() => beep(880, 0.3), 250);
+  renderHud(); draw();
+}
+function startScreen() {
+  const ov = document.getElementById('overlay');
+  ov.style.display = 'block';
+  ov.innerHTML = `<h2>🍌 Banana Garden 🌱</h2>
+    <p>Plant seeds, water them, harvest ripe crops — and mind the bugs!</p>
+    <p>🍓 1 day · 🥕 2 days · 🍌 3 days · 🌟 4 days<br>Watered crops grow each night. The day's bonus crop sells double!</p>
+    <p>7 days of Spring. How many coins can you grow?</p>
+    <button id="startBtn">▶ Start planting</button>`;
+  document.getElementById('startBtn').onclick = () => { state.started = true; ov.style.display = 'none'; msg('Pick a seed, then click an empty bed to plant it!'); draw(); };
+}
+// ---- events ----
+canvas.addEventListener('click', e => {
+  const r = canvas.getBoundingClientRect();
+  const i = bedAt((e.clientX - r.left) * 500 / r.width, (e.clientY - r.top) * 420 / r.height);
+  if (i >= 0) doBed(i);
+});
+canvas.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  state.mouse.x = (e.clientX - r.left) * 500 / r.width;
+  state.mouse.y = (e.clientY - r.top) * 420 / r.height;
+  draw();
+});
+document.querySelectorAll('.tool[data-tool]').forEach(el => {
+  el.onclick = () => { state.tool = el.dataset.tool; syncTools(); draw(); };
+});
+document.getElementById('buyBtn').onclick = () => {
+  const c = CROPS[state.seed];
+  if (state.coins < c.cost) { msg(`Not enough coins — a ${c.name} seed costs ${c.cost} coins.`); return; }
+  state.coins -= c.cost; state.seeds[state.seed]++; beep(600, 0.1);
+  msg(`Bought 1 ${c.name} seed for ${c.cost} coins.`); renderHud();
+};
+document.getElementById('endDayBtn').onclick = endDay;
+document.getElementById('muteBtn').onclick = e => {
+  state.muted = !state.muted;
+  e.target.textContent = state.muted ? '🔇 Muted' : '🔊 Sound on';
+};
+document.addEventListener('keydown', e => {
+  if (e.key >= '1' && e.key <= '4') { state.seed = ORDER[+e.key - 1]; state.tool = 'plant'; syncTools(); renderHud(); }
+  if (e.key === 'w' || e.key === 'W') { state.tool = 'water'; syncTools(); }
+  if (e.key === 'h' || e.key === 'H') { state.tool = 'harvest'; syncTools(); }
+  if (e.key === ' ') { e.preventDefault(); endDay(); }
+  if (e.key === 'm' || e.key === 'M') document.getElementById('muteBtn').click();
+});
+// ---- deterministic screenshot modes (real renders of this game's own code) ----
+const shot = new URLSearchParams(location.search).get('shot');
+function seedDemo() {
+  // beds at several stages of growth, for the play screenshot
+  const demo = [
+    ['banana', 3, true], ['strawberry', 1, true], ['carrot', 2, false], ['golden', 2, true],
+    ['banana', 1, false], ['strawberry', 1, true], ['carrot', 2, true], ['banana', 3, false],
+    ['carrot', 0, true], ['strawberry', 1, false], ['banana', 2, true], ['golden', 4, false],
+  ];
+  demo.forEach(([crop, growth, watered], i) => {
+    state.beds[i] = { crop, growth, watered, pest: i === 5 };
+  });
+  state.day = 3; state.coins = 180; state.harvested = 6; state.earned = 160;
+  state.seeds = { banana: 2, strawberry: 3, carrot: 2, golden: 1 };
+}
+renderHud(); draw();
+if (shot === 'play') { state.started = true; seedDemo(); renderHud(); draw(); }
+else if (shot === 'end') { state.started = true; seedDemo(); state.day = 7; state.harvested = 14; state.earned = 260; state.coins = 280; renderHud(); gameOver(); }
+else if (shot === 'start') { startScreen(); }
+else { startScreen(); }
+</script>
+</body>
+</html>
